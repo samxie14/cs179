@@ -85,8 +85,6 @@ float cuda_call_blur_kernel(const unsigned int blocks,
     //       Initialize the data as necessary.
     float* gpu_out_data;
     checkCuda(cudaMalloc((void **) &gpu_out_data, n_frames * sizeof(float)));
-    checkCuda(cudaMemcpy(gpu_out_data, out_data, n_frames * sizeof(float), cudaMemcpyHostToDevice));
-    
     // TODO: Appropriately call the kernel function.
     cuda_blur_kernel<<<blocks, threads_per_block>>>(gpu_raw_data, gpu_blur_v, gpu_out_data, n_frames, blur_v_size);
 

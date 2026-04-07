@@ -12,7 +12,6 @@ Question 1: Common Errors (20 points)
 Issue: 
 a is a pointer and needs to receive an address not an integer.
 
-
 Fix:
 void test1() {
     int value = 3;
@@ -118,7 +117,8 @@ can calculate y_2[n].
 --------------------------------------------------------------------------------
 If we expand out y[n] we find that we can still parallelize exponential moving average if
 we read the memory in large contiguous blocks that capture  x[n] - x[n-k]. We can truncate the
-parts at some point since (1-c)^n will approach 0 very quickly. This way we can still parallelize the calculations for the most part. 
+parts at some point since (1-c)^n will approach 0 very quickly. This way we can still parallelize
+the calculations for the most part. 
 y[n] = c*x[n] + c*(1-c)x[n-1] + c*(1-c)^2*x[n-2] ...  c(1-c)^(n-1) *x[1] + (1-c)^n * y[0]. 
 y[n] = c * x[n] + c*(1-c)x[n-1] + c*(1-c)^2*x[n-2] ... c(1-c)^k * x[n-k] (approximately)
 
