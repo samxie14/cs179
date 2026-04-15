@@ -1,0 +1,187 @@
+CS 179
+Assignment 2
+Name:
+
+================================================================================
+PART 1
+================================================================================
+
+--------------------------------------------------------------------------------
+Question 1.1: Throughput (5 points)
+--------------------------------------------------------------------------------
+Answer:
+The NVIDIA RTX A5000 GPU can perform approximately 13.88 trillion 32-bit floating
+point fused multiply-add (FMA) operations per second. The RTX A5000 spec indicates
+that it can do 27.77 trillion floating point operations per second. Since a fused mutiply-add
+oparation contains two successive operations. We divide 27.77 / 2 = 13.88 trillion.
+
+
+
+--------------------------------------------------------------------------------
+Question 1.2: Thread Divergence (6 points)
+--------------------------------------------------------------------------------
+
+(a)
+Answer:
+The code will not diverge because all threads within a single warp will execute the 
+same instruction and go to branch within the if-else statement. The gpu gropus threads with
+the same threadIdx.y and different threadIdx.x. Thus, the threads in the same threadIdx.y will
+be grouped into one warp and have the same value when modulo 32 is applied. Thus, there is no divergence.
+
+
+(b)
+Answer: Yes this code diverges in the sense that a thread with greater threadIdx.x index
+will take slightly longer to finish the loop. This is because threads are executing the same instruction
+stream but for different durations so the execution time diverges. You could also argue that
+no it does not diverge because every thread executes the same path and no branch divergence occurs.
+
+--------------------------------------------------------------------------------
+Question 1.3: Coalesced Memory Access (9 points)
+--------------------------------------------------------------------------------
+
+(a)
+Answer:
+Consecutive threads in a warp access consecutive memory, so the memory controller
+can combine these 32 separate 4-byte write requests into a single transaction.
+Each thread writes a float whcih is 4 bytes and a warp consists of 32 threads so 
+the writes total 32 * 4 = 128 bytes per warp. So, in total there are  32 cache lines
+for the entire block.
+
+
+
+(b)
+Answer:
+This access pattern becomes uncoalesced since each warp will write to 32 separate 
+128-byte cache lines. In a warp, threadIdx.x varies from 0 to 31 while threadIdx.y
+remains constant. Because threadIdx.x is the variable that changes between adjacent
+threads in a warp, the difference in indices between thread i and thread i + 1 is 32.
+So the memory address jump between threads is 32 * 4 = 128 bytes. Thus for the entire block of 32 warps,
+this pattern would hit 32*32 = 1024 cache lines. Causing a massive drop in memory 
+throughput.
+
+
+
+(c)
+Answer:
+The write is not fully coalesced but it is misaligned since it writes to two 128-byte cache lines per warp.
+This is because by adding 1 to the index we shift the memory address by 4 bytes. My data array starts
+with 128-byte alignment but is now not. So bytes 4-127 are in the first cache line and 125-131 are in the second, which
+requires the hardware to trigger two 128-byte memory transactions. For the entire block it would write to 64 cache lines total. 
+
+
+
+--------------------------------------------------------------------------------
+Question 1.4: Bank Conflicts and Instruction Dependencies (15 points)
+--------------------------------------------------------------------------------
+
+(a)
+Answer:
+This code results in no bank conflicts since within each warp lhs and output shared
+memory variables both hit different banks and different addresses. rhs hits the same bank,
+but also the same address. So there are technically zero bank conflicts.
+
+
+(b)
+Pseudo-assembly:
+// ── Line 1: output[i + 32*j] += lhs[i + 32*k] * rhs[k + 128*j] ──────────
+
+R1 = LOAD lhs[i + 32*k]
+R2 = LOAD rhs[k + 128*j]
+R3 = LOAD output[i + 32*j]
+R3 = R3 + R1 * R2   (fmadd: sd = sn*sm + sa)
+STORE output[i + 32*j], R3
+
+// ── Line 2: output[i + 32*j] += lhs[i + 32*(k+1)] * rhs[(k+1) + 128*j] ──
+
+R4 = LOAD lhs[i + 32*(k+1)]
+R5 = LOAD rhs[(k+1) + 128*j]
+R6 = LOAD output[i + 32*j]   ← depends on str above!
+R6 = R6 + R4 * R5
+STORE output[i + 32*j], R6
+
+
+(c)
+Dependent instruction pairs:
+FMA R3, R1, R2 depends on LOAD R1, LOAD R2, LOAD R3
+STORE output, R3 depends on FMA R3
+
+FMA R6, R4, R5 depends on LOAD R4, LOAD R5, LOAD R6
+STORE output, R6 depends on FMA R6
+
+LOAD R6 = output[i+32*j] depends on STORE output[i+32*j], R3
+
+(d)
+Rewritten code:
+
+```cuda
+int i = threadIdx.x;
+int j = threadIdx.y;
+float acc = output[i + 32 * j]
+for (int k = 0; k < 128; k += 2) {
+    float a1 = lhs[i + 32 * k];
+    float b1 = rhs[k + 128 * j];
+    float a2 = lhs[i + 32 * (k + 1)];
+    float b2 = rhs[(k + 1) + 128 * j]; 
+    acc = a1*b1 + acc;
+    acc = a2*b2 + acc;
+}
+output[i + 32*j] = acc;
+
+(e)
+
+
+
+================================================================================
+PART 2
+================================================================================
+
+Time limit for this program set to 10 seconds
+Size 512 naive CPU: 1.714528 ms
+Size 512 GPU memcpy: 0.029600 ms
+Size 512 naive GPU: 0.153600 ms
+Size 512 shmem GPU: 0.054272 ms
+Size 512 optimal GPU: 0.043008 ms
+
+Size 1024 naive CPU: 7.990080 ms
+Size 1024 GPU memcpy: 0.024128 ms
+Size 1024 naive GPU: 0.051136 ms
+Size 1024 shmem GPU: 0.028672 ms
+Size 1024 optimal GPU: 0.026624 ms
+
+Size 2048 naive CPU: 40.186657 ms
+Size 2048 GPU memcpy: 0.070528 ms
+Size 2048 naive GPU: 0.173056 ms
+Size 2048 shmem GPU: 0.056320 ms
+Size 2048 optimal GPU: 0.057344 ms
+
+Size 4096 naive CPU: 270.630280 ms
+Size 4096 GPU memcpy: 0.220544 ms
+Size 4096 naive GPU: 0.668672 ms
+Size 4096 shmem GPU: 0.196608 ms
+Size 4096 optimal GPU: 0.194592 ms
+
+================================================================================
+PART 3
+================================================================================
+
+1. Include screenshots of the Memory Chart under "Memory Workload Analysis" for all 3 kernels. Switch the values to use "Throughput" instead of transfer size.
+/home/sxie/lab2-2025-main/naive.png
+/home/sxie/lab2-2025-main/shmem.png
+/home/sxie/lab2-2025-main/optimal.png
+
+2. How much global (device) memory bandwidth (GB/s) does each of your kernels use? Add read+write bandwidth together.
+What percentage of theoretical global memory bandwidth does each kernel achieve? Switch to "Memory Tables" and check "% Peak"
+
+The total global (device) memory bandwidth used by each kernel—calculated by adding the read and write values between the L2 Cache 
+and Device Memory—is 142.48 GB/s (69.87 + 72.61 GB/s) for the naive case, 691.17 GB/s (348.91 + 342.26 GB/s) for the shared memory case, and 687.38 GB/s (347.06 + 340.32 GB/s) 
+for the optimal. While the naive kernel shows moderate utilization, the latter two kernels are performing at nearly 100% of peak throughput, indicating they are heavily memory-bound.
+
+Across the three cases provided, the percentage of theoretical global memory bandwidth achieved by each kernel—found under the % Peak column in the Device Memory table—is 18.57% (9.11% Load + 9.47% Store) 
+for the naive case, 90.11% (45.49% Load + 44.62% Store) for the shared memory, and 89.62% (45.25% Load + 44.37% Store) for the optimal.
+
+3. Look at the "Source" tab for shmemTransposeKernel and view the SASS code. SASS is the low level assembly code that the GPU executes directly.
+What is one optimization that the compiler performed, which you can notice when you compare your source code to the SASS?
+
+The key optimization visible in the SASS is loop unrolling — your source code has a for (int k = 0; k < 4; k++) loop, but in the SASS there is 
+no branch or loop counter at all. Instead you can see the 4 iterations fully unrolled as separate instructions. the compiler also reordered instructions to maximize ILP.
+So all 4 LDG (global reads) are issued together before any STS (shared writes), so all 4 global memory requests are in flight simultaneously 
