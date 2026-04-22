@@ -101,7 +101,7 @@ void optimalTransposeKernel(const float *input, float *output, int n) {
     const int new_i      = threadIdx.x + 64 * blockIdx.y;
     const int new_j_base = 4 * threadIdx.y + 64 * blockIdx.x;
 
-    // No bank conflicts due to padding. Unrolled for ILP — all 4 stores
+    // No bank conflicts due to padding. Unrolled for ILP, all 4 stores
     // can be issued without loop overhead. Coalesced global writes: consecutive threads write to consecutive
     // elements in the same row of output.
     output[new_i + n * (new_j_base + 0)] = data[threadIdx.x][4 * threadIdx.y + 0];

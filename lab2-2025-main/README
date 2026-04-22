@@ -1,6 +1,6 @@
 CS 179
 Assignment 2
-Name:
+Name: Samuel Xie
 
 ================================================================================
 PART 1
@@ -44,7 +44,7 @@ Answer:
 Consecutive threads in a warp access consecutive memory, so the memory controller
 can combine these 32 separate 4-byte write requests into a single transaction.
 Each thread writes a float whcih is 4 bytes and a warp consists of 32 threads so 
-the writes total 32 * 4 = 128 bytes per warp. So, in total there are  32 cache lines
+the writes total 32 * 4 = 128 bytes per warp. So, in total there are 32 cache lines
 for the entire block.
 
 
@@ -56,7 +56,7 @@ This access pattern becomes uncoalesced since each warp will write to 32 separat
 remains constant. Because threadIdx.x is the variable that changes between adjacent
 threads in a warp, the difference in indices between thread i and thread i + 1 is 32.
 So the memory address jump between threads is 32 * 4 = 128 bytes. Thus for the entire block of 32 warps,
-this pattern would hit 32*32 = 1024 cache lines. Causing a massive drop in memory 
+this pattern would hit 32*32 = 1024 cache lines, causing a massive drop in memory 
 throughput.
 
 
@@ -83,19 +83,19 @@ but also the same address. So there are technically zero bank conflicts.
 
 (b)
 Pseudo-assembly:
-// ── Line 1: output[i + 32*j] += lhs[i + 32*k] * rhs[k + 128*j] ──────────
+Line 1: output[i + 32*j] += lhs[i + 32*k] * rhs[k + 128*j] 
 
 R1 = LOAD lhs[i + 32*k]
 R2 = LOAD rhs[k + 128*j]
 R3 = LOAD output[i + 32*j]
-R3 = R3 + R1 * R2   (fmadd: sd = sn*sm + sa)
+R3 = R3 + R1 * R2  
 STORE output[i + 32*j], R3
 
-// ── Line 2: output[i + 32*j] += lhs[i + 32*(k+1)] * rhs[(k+1) + 128*j] ──
+Line 2: output[i + 32*j] += lhs[i + 32*(k+1)] * rhs[(k+1) + 128*j]
 
 R4 = LOAD lhs[i + 32*(k+1)]
 R5 = LOAD rhs[(k+1) + 128*j]
-R6 = LOAD output[i + 32*j]   ← depends on str above!
+R6 = LOAD output[i + 32*j]
 R6 = R6 + R4 * R5
 STORE output[i + 32*j], R6
 
@@ -118,17 +118,18 @@ int i = threadIdx.x;
 int j = threadIdx.y;
 float acc = output[i + 32 * j]
 for (int k = 0; k < 128; k += 2) {
-    float a1 = lhs[i + 32 * k];
-    float b1 = rhs[k + 128 * j];
-    float a2 = lhs[i + 32 * (k + 1)];
-    float b2 = rhs[(k + 1) + 128 * j]; 
-    acc = a1*b1 + acc;
-    acc = a2*b2 + acc;
+    acc += lhs[i + 32 * k] * rhs[k + 128 * j];
+    acc += lhs[i + 32 * (k + 1)] * rhs[(k + 1) + 128 * j];
 }
 output[i + 32*j] = acc;
 
 (e)
-
+We removed some of the instruction dependencies in part (d) but we can further optimize it 
+by adding loop unrolling 
+ex. float a1 = lhs[i + 32 * k];
+    float b1 = rhs[k + 128 * j];
+    float a2 = lhs[i + 32 * (k + 1)];
+    float b2 = rhs[(k + 1) + 128 * j]; 
 
 
 ================================================================================
@@ -176,12 +177,12 @@ The total global (device) memory bandwidth used by each kernel—calculated by a
 and Device Memory—is 142.48 GB/s (69.87 + 72.61 GB/s) for the naive case, 691.17 GB/s (348.91 + 342.26 GB/s) for the shared memory case, and 687.38 GB/s (347.06 + 340.32 GB/s) 
 for the optimal. While the naive kernel shows moderate utilization, the latter two kernels are performing at nearly 100% of peak throughput, indicating they are heavily memory-bound.
 
-Across the three cases provided, the percentage of theoretical global memory bandwidth achieved by each kernel—found under the % Peak column in the Device Memory table—is 18.57% (9.11% Load + 9.47% Store) 
+Across the three cases provided, the percentage of theoretical global memory bandwidth achieved by each kernel—found under the % Peak column in the Device Memory table is 18.57% (9.11% Load + 9.47% Store) 
 for the naive case, 90.11% (45.49% Load + 44.62% Store) for the shared memory, and 89.62% (45.25% Load + 44.37% Store) for the optimal.
 
 3. Look at the "Source" tab for shmemTransposeKernel and view the SASS code. SASS is the low level assembly code that the GPU executes directly.
 What is one optimization that the compiler performed, which you can notice when you compare your source code to the SASS?
 
-The key optimization visible in the SASS is loop unrolling — your source code has a for (int k = 0; k < 4; k++) loop, but in the SASS there is 
+The key optimization visible in the SASS is loop unrolling. The source code has a for (int k = 0; k < 4; k++) loop, but in the SASS there is 
 no branch or loop counter at all. Instead you can see the 4 iterations fully unrolled as separate instructions. the compiler also reordered instructions to maximize ILP.
 So all 4 LDG (global reads) are issued together before any STS (shared writes), so all 4 global memory requests are in flight simultaneously 
