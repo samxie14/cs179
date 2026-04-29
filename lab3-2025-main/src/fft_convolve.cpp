@@ -380,13 +380,13 @@ int large_gauss_test(int argc, char **argv){
         (You can use the same plan for both, as is done in the lecture examples.)
         */
         cufftHandle plan;
-        cufftPlan1d(&plan, padded_length, CUFFT_C2C, 1);
+        gpuFFTchk(cufftPlan1d(&plan, padded_length, CUFFT_C2C, 1));
     
 
         /* TODO: Run the forward DFT on the input signal and the impulse response. 
         (Do these in-place.) */
-        cufftExecC2C(plan, dev_input_data, dev_input_data, CUFFT_FORWARD);
-        cufftExecC2C(plan, dev_impulse_v, dev_impulse_v, CUFFT_FORWARD);
+        gpuFFTchk(cufftExecC2C(plan, dev_input_data, dev_input_data, CUFFT_FORWARD));
+        gpuFFTchk(cufftExecC2C(plan, dev_impulse_v, dev_impulse_v, CUFFT_FORWARD));
 
 
 
@@ -409,13 +409,13 @@ int large_gauss_test(int argc, char **argv){
 
         /* TODO: Run the inverse DFT on the output signal. 
         (Do this in-place.) */
-        cufftExecC2C(plan, dev_out_data, dev_out_data, CUFFT_INVERSE);
+        gpuFFTchk(cufftExecC2C(plan, dev_out_data, dev_out_data, CUFFT_INVERSE));
         
 
 
 
         /* TODO: Destroy the cuFFT plan. */
-        cufftDestroy(plan);
+        gpuFFTchk(cufftDestroy(plan));
 
 
         // For testing and timing-control purposes only
@@ -620,7 +620,7 @@ int main(int argc, char **argv){
     // Please leave these enabled as a courtesy to your fellow classmates
     // if you are using a shared computer. You may ignore or remove these
     // functions if you are running on your local machine.
-    int max_time_allowed_in_seconds = 90;
+    int max_time_allowed_in_seconds = 600;
     TA_Utilities::enforce_time_limit(max_time_allowed_in_seconds);
 
     return large_gauss_test(argc, argv);

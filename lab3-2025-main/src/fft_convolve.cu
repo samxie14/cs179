@@ -73,48 +73,59 @@ cudaProdScaleKernel(const cufftComplex *raw_data, const cufftComplex *impulse_v,
     */
 }
 
+/* Maximum |x+iy| over out_data, each thread first performs a
+    grid-stride loop over global memory and keeps a private running maximum, and stays
+    correct when the domain is larger than the total thread count. 
+    Those per-thread maxima are written into a dynamically
+   sized shared array so the block can cooperatively merge them with a tree reduction
+   only __syncthreads() barriers and fast on-chip SRAM traffic are used for the merge, 
+   avoiding the serialization and DRAM traffic that would result from atomically 
+   updating a single global word once per element. After the tree finishes, lane 0 
+   holds this block's maximum and issues exactly one float atomicMax to the device-wide accumulator. 
+   The global atomics scale as O(#blocks). */
 __global__
 void cudaMaximumKernel(cufftComplex *out_data, float *max_abs_val,
     int padded_length) {
-    
+
+    extern __shared__ float s_block_max[];
+
+    float thread_max = 0.0f;
     int i = threadIdx.x + blockIdx.x * blockDim.x;
+    const int stride = blockDim.x * gridDim.x;
 
-    float local_max = 0.0f;
-    
     while (i < padded_length) {
-        cufftComplex val = out_data[i];
-        float abs_val = cuCabsf(val);
-        if (abs_val > local_max) {
-            local_max = abs_val;
-        }
-
-        if (local_max > 0) {
-            atomicMax(max_abs_val, local_max);
-        }
-
-        i += blockDim.x * gridDim.x;
+        thread_max = fmaxf(thread_max, cuCabsf(out_data[i]));
+        i += stride;
     }
-    
-    /* TODO 2: Implement the maximum-finding.
 
-    There are many ways to do this reduction, and some methods
-    have much better performance than others. 
+    s_block_max[threadIdx.x] = thread_max;
+    __syncthreads();
 
-    For this section: Please explain your approach to the reduction,
-    including why you chose the optimizations you did
-    (especially as they relate to GPU hardware).
 
-    You'll likely find the above atomicMax function helpful.
-    (CUDA's atomicMax function doesn't work for floating-point values.)
-    It's based on two principles:
-        1) From Week 2, any atomic function can be implemented using
-        atomic compare-and-swap.
-        2) One can "represent" floating-point values as integers in
-        a way that preserves comparison, if the sign of the two
-        values is the same. (see http://stackoverflow.com/questions/
-        29596797/can-the-return-value-of-float-as-int-be-used-to-
-        compare-float-in-cuda)
-    */
+    const bool pow2_block = ((blockDim.x & (blockDim.x - 1U)) == 0U);
+    if (pow2_block) {
+        for (unsigned int s = blockDim.x / 2; s > 0; s >>= 1) {
+            if (threadIdx.x < s) {
+                s_block_max[threadIdx.x] = fmaxf(
+                    s_block_max[threadIdx.x],
+                    s_block_max[threadIdx.x + s]);
+            }
+            __syncthreads();
+        }
+    } else if (threadIdx.x == 0) {
+        float block_max = s_block_max[0];
+        for (unsigned int t = 1; t < blockDim.x; ++t) {
+            block_max = fmaxf(block_max, s_block_max[t]);
+        }
+        s_block_max[0] = block_max;
+    } else {
+        /* non-pow2, only thread 0 participates below. */
+    }
+    __syncthreads();
+
+    if (threadIdx.x == 0) {
+        atomicMax(max_abs_val, s_block_max[0]);
+    }
 }
 
 __global__
@@ -158,7 +169,9 @@ void cudaCallMaximumKernel(const unsigned int blocks,
         float *max_abs_val,
         const unsigned int padded_length) {
         
-    cudaMaximumKernel<<<blocks, threadsPerBlock>>>(out_data, max_abs_val, padded_length);
+    cudaMaximumKernel<<<blocks, threadsPerBlock,
+        threadsPerBlock * sizeof(float)>>>(
+        out_data, max_abs_val, padded_length);
     /* TODO 2: Call the max-finding kernel. */
 
 }

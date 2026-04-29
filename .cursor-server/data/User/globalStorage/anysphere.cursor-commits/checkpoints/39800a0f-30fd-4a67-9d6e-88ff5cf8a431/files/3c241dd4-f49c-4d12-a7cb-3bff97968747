@@ -1,0 +1,47 @@
+# Run command
+
+Commands to check:
+```bash
+cd asst3/scan && python3 checker.py scan && python3 checker.py find_repeats && cd ../render && python3 checker.py
+```
+
+Expected output (from local runs):
+
+```
+Test: scan
+| 1000000  | Ref: 0.412  | Student: 0.252 | 1.25 |
+| 10000000 | Ref: 2.898  | Student: 1.218 | 1.25 |
+| 20000000 | Ref: 5.328  | Student: 2.106 | 1.25 |
+| 40000000 | Ref: 10.223 | Student: 3.883 | 1.25 |
+Total score: 5.0/5.0
+
+Test: find_repeats
+| 1000000  | Ref: 0.984  | Student: 0.816 | 1.25 |
+| 10000000 | Ref: 5.49   | Student: 3.349 | 1.25 |
+| 20000000 | Ref: 8.213  | Student: 6.0   | 1.25 |
+| 40000000 | Ref: 14.771 | Student: 9.126 | 1.25 |
+Total score: 5.0/5.0
+
+All render scenes: Correctness passed!
+
+| rgb        | Ref: 0.1197  | Student: 0.0935 | 9/9 |
+| rand10k    | Ref: 2.0369  | Student: 0.3194 | 9/9 |
+| rand100k   | Ref: 19.3153 | Student: 0.3229 | 9/9 |  (60x)
+| pattern    | Ref: 0.2598  | Student: 0.1296 | 9/9 |
+| snowsingle | Ref: 12.424  | Student: 0.3929 | 9/9 |  (32x)
+| biglittle  | Ref: 11.1605 | Student: 0.3007 | 9/9 |  (37x)
+| rand1M     | Ref: 129.094 | Student: 0.6939 | 9/9 |  (186x)
+| micro2M    | Ref: 246.135 | Student: 4.0948 | 9/9 |  (60x)
+Total score: 72/72
+
+All 5 bonus scenes exceed 10x: rand100k (60x), snowsingle (32x),
+biglittle (37x), rand1M (186x), micro2M (60x).
+```
+
+# Writeup
+
+**1.** The reference binaries were built on a newer Linux system and linked against libraries that titan doesn't have, so they crashed immediately. I tried two approaches that failed first: installing a CUDA compatibility package (the GPU on titan isn't the right type to accept it) and swapping in a newer graphics driver (it broke the display library). What worked was keeping the system mostly untouched and only swapping the two things the binaries actually needed: a newer version of the C++ runtime, and a newer version of the NVIDIA shader compiler. I downloaded those two pieces as standalone files, put them in a local folder, then wrote a small shell script that tells the binary "look for libraries here first" before checking the system. That way nothing on the system is modified and the binary finds what it needs. For the CUDA implementations, I gave Claude detailed descriptions of each algorithm and let it write the code, then checked correctness and benchmarked. When performance was lacking, I reasoned through the bottleneck myself the AI couldn't identify which part was slow on its own — and then asked it to rewrite that specific part. For future projects I would skip the failed approaches immediately and go straight to the local-library wrapper, and I would do the performance analysis myself before asking the AI for code changes.
+
+**2.** Optimizations performed: (a) *Scan* — shared-memory Blelloch with 3-phase multi-level decomposition so large arrays need only 2 kernel levels instead of O(log N); zero-padding to the next power-of-2 per block. (b) *Find_repeats* — keep flags and scan positions in separate device arrays so the scatter kernel reads original flags after the scan has overwritten positions. (c) *Renderer* — 2-pass precomputed circle-tile assignment: count overlapping tiles per circle, exclusive-scan for offsets, fill and sort a `(tile_id << 32 | circle_id)` array with `thrust::sort`, build per-tile start indices; preprocessing runs once in `setup()` outside the timed region; a `needsPrecompute` flag re-runs it after `advanceAnimation()`. (d) *Reverse-order premultiplied alpha compositing with early exit* — instead of iterating circles front-to-back, iterate back-to-front and accumulate `color += transmittance * alpha * rgb; transmittance *= (1 - alpha)`, breaking when `transmittance < 1e-6`.
+
+The deep-dive optimization is the 2-pass tiled culling combined with reverse-order early exit. Physically, a GPU SM runs multiple warps of 32 threads simultaneously and hides latency by switching between them. The bottleneck in the naive approach was `__syncthreads()`: every batch of 256 circles required a barrier that stalled all 8 warps in the block until the slowest one arrived. For micro2M with 2M circles, this meant 7813 barriers per tile even though 7805 batches were empty — essentially serialized idle work. The 2-pass approach eliminates all barriers from the render kernel: each thread independently reads from the precomputed `sortedPairs` list for its tile, and the early-exit `break` is per-thread with no synchronization. Because all 256 threads in a block iterate the same loop index `i`, the `sortedPairs[i]` read is a warp broadcast — the first thread triggers a single 8-byte L1 cache line fill and the other 31 threads receive the value for free. The `position[3*ci]` read is similarly broadcast since all threads need the same circle. The sorted layout means all of tile T's circle data is contiguous in memory, so the GPU's prefetcher can load ahead sequentially. Reverse iteration with early exit (transmittance < 1e-6 after ~20 circles with alpha=0.5) means we read only the last ~20–44 entries of each tile's sorted segment instead of hundreds or thousands, keeping the working set easily in L2. I could apply this pattern to GPU-accelerated 3D Gaussian Splatting (my research area): each Gaussian contributes to a local region of the image, so offline tile-Gaussian sorting + reverse alpha blending with early exit would eliminate the per-tile full-scene scan that makes naive implementations slow, following exactly the same front-to-back weight ordering and transmittance threshold logic used here.

@@ -1,0 +1,24 @@
+## Part 3: Profiling — `cudaMaximumKernel`
+
+Nsight Compute’s Memory Workload view shows this 
+launch (`80` blocks × `512` threads, ~`27` µs) is 
+dominated by global traffic—on the order of 
+43K global instructions/requests—while shared 
+traffic is much smaller (6K shared instructions 
+and 3K requests each way), which matches the design: 
+a grid-stride scan of `out_data` with a large stride 
+so L1 reuse is tiny (0.01% L1 hit rate) and most
+lines stay cold, while L2/device paths carry high throughput 
+(~400+ GB/s in the profile). So the kernel is effectively 
+memory-throughput driven on the global read path. 
+The shared-memory tree and `__syncthreads`
+barriers merge per-thread maxima cheaply before
+a single global `atomicMax` per block updates the global maximum.
+
+## Part 3: Profiling — `cudaDivideKernel`
+
+Nsight Compute’s Memory Workload view for this launch (`80` blocks × `512` threads, ~`34.3` µs) shows no shared memory since the kernel only normalizes by broadcasting a scalar read/write pattern over `out_data`. Global work dominates (129K global-related instructions), with L1/TEX at ~52.7% hit rate and L2 at 50%, while measured L1->L2 and L2->device throughputs sit around 280–321 GB/s, indicating the kernel is largely memory-bandwidth limited on streaming updates rather than compute-limited.
+
+## Part 3: Profiling — `cudaProdScaleKernel`
+
+In the Warp State Statistics for this run (~`49.6` µs on an RTX A5000) mostly say one thing. The threads spend their time waiting on memory. Nsight reports about`80.4` GPU cycles on average between issuing one instruction and the next. Roughly 75 of those cycles are the“long scoreboard” stall, meaning warps are paused until data read from device memory shows up. That one wait reason is about `93%` of the gap between instructions, while other pause reasons are small. The profile also shows about `32` threads per warp actually doing work, so the bottleneck is simply how long reads take to come back. 

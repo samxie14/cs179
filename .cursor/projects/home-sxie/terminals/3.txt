@@ -1,0 +1,7 @@
+---
+pid: 421729
+cwd: /home/sxie
+last_command: clear
+last_exit_code: 0
+---
+sxie@titan:~$
