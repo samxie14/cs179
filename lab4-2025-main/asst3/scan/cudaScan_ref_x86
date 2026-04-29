@@ -1,0 +1,7 @@
+#!/bin/bash
+LIBS_DIR="$(dirname "$0")/../libs"
+NEWLIBS="$LIBS_DIR/usr/lib/x86_64-linux-gnu"
+JIT="$LIBS_DIR/jit-only"
+exec "$NEWLIBS/ld-linux-x86-64.so.2" \
+  --library-path "$JIT:$NEWLIBS:/usr/lib/x86_64-linux-gnu:/usr/local/cuda/lib64" \
+  "$(dirname "$0")/cudaScan_ref_x86_real" "$@"

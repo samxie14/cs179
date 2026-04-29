@@ -1,0 +1,8 @@
+#!/bin/bash
+LIBS_DIR="$(dirname "$0")/../libs"
+NEWLIBS="$LIBS_DIR/usr/lib/x86_64-linux-gnu"
+JIT="$LIBS_DIR/jit-only"
+EXTRAS="$LIBS_DIR/render-extras"
+exec "$NEWLIBS/ld-linux-x86-64.so.2" \
+  --library-path "$JIT:$NEWLIBS:$EXTRAS:/usr/lib/x86_64-linux-gnu:/usr/local/cuda/lib64" \
+  "$(dirname "$0")/render_ref_x86_real" "$@"
