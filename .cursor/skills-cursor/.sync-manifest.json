@@ -2,41 +2,44 @@
   "version": 1,
   "skills": {
     "babysit": {
-      "lastSyncedAt": 1777489816885
+      "lastSyncedAt": 1778627510486
     },
     "canvas": {
-      "lastSyncedAt": 1777489816885
+      "lastSyncedAt": 1778627510486
     },
     "create-hook": {
-      "lastSyncedAt": 1777489816885
+      "lastSyncedAt": 1778627510486
     },
     "create-rule": {
-      "lastSyncedAt": 1777489816885
+      "lastSyncedAt": 1778627510486
     },
     "create-skill": {
-      "lastSyncedAt": 1777489816885
+      "lastSyncedAt": 1778627510486
     },
     "create-subagent": {
-      "lastSyncedAt": 1777489816885
+      "lastSyncedAt": 1778627510486
     },
     "migrate-to-skills": {
-      "lastSyncedAt": 1777489816885
+      "lastSyncedAt": 1778627510486
     },
     "shell": {
-      "lastSyncedAt": 1777489816885
+      "lastSyncedAt": 1778627510486
     },
     "split-to-prs": {
-      "lastSyncedAt": 1777489816885
+      "lastSyncedAt": 1778627510486
     },
     "statusline": {
-      "lastSyncedAt": 1777489816885
+      "lastSyncedAt": 1778627510486
     },
     "update-cli-config": {
-      "lastSyncedAt": 1777489816885
+      "lastSyncedAt": 1778627510486
     },
     "update-cursor-settings": {
-      "lastSyncedAt": 1777489816885
+      "lastSyncedAt": 1778627510486
+    },
+    "sdk": {
+      "lastSyncedAt": 1778627510486
     }
   },
-  "lastInventoryAt": 1777486216130
+  "lastInventoryAt": 1778564695374
 }

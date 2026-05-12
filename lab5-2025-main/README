@@ -1,0 +1,170 @@
+# Caltech CS179 Transformer Project — Submission
+**Author:** Samuel Xie
+**Course:** CS179
+# Part 1
+
+## Question 1.1 — BF16 Tensor Core vs Non-Tensor Core FLOPS Ratio (A100-PCIE-40GB)
+
+**Answer:**
+
+BF16 dense (non-sparse) tensor core throughput on A100-PCIE-40GB = 312 TFLOPS
+BF16 non-tensor-core (CUDA core FMA) throughput on A100-PCIE-40GB = 39 TFLOPS
+
+**Ratio (tensor / non-tensor):** 312 / 39 = 8
+
+**Sources:**
+- https://images.nvidia.com/aem-dam/en-zz/Solutions/data-center/nvidia-ampere-architecture-whitepaper.pdf
+
+---
+
+## Question 1.2 — Expected Tensor Core Speedup for Matrix-Vector Multiply
+
+**Answer (arithmetic intensity argument):**
+y = Ax. There are 2n^2 flops per matrix-vector multiplication. For BF16, The number of bytes moved is 2n^2 for the matrix and 2n for the vector x and 2n to write the vector y.
+For large n the matrix dominates. Arithmetic Intensity is calculated by taking work / memory traffic. I = W / Q = 2n^2 / 2n^2 = 1 FLOP / byte.
+
+The HBM2 bandwith is 1555 GB/s and BF16 Tensor Core peak is 312 TFLOPs (dense). BF16 non-tensor peak: 39 FLOPS. I_tensor = 312, 000 / 1555 GB / s = 200 FLOP / byte. I_non-tensor = 39000 / 1555 = 25 FLOP / Byte. The general matrix-vector multiplication arithmetic intensity is far below the ridge intensities of tensor and non-tensor so both kernels are memory bound and the expected speedup is essentially none.
+
+**Sources:**
+- https://images.nvidia.com/aem-dam/en-zz/Solutions/data-center/nvidia-ampere-architecture-whitepaper.pdf
+
+## Profiling (Part 1)
+All kernels profiled with `ncu` at input sizes matching Qwen2 0.5B.
+
+### ArgMax
+**Screenshot:** `profiling/argmax.png`
+
+**Observation:**
+The kernel only launches 1 block of 256 threads, so only 1 of the GPU's 64 cores is doing any work — the rest sit idle the whole time. NCU confirms this: 0.0026 waves per SM, and all throughput metrics near 0%. Despite scanning 151,936 elements, the kernel takes 531 μs because everything is serialized through one core. The fix would be to launch one block per SM, have each block find its local max, then do a second tiny pass to combine those results.
+
+---
+
+### LayerNorm
+**Screenshot:** `profiling/layernorm.png`
+
+**Observation:**
+Same problem as ArgMax — only 4 blocks are launched (hidden_size=896 is very small), so 60 of the GPU's 64 cores are idle. NCU estimates a **93.75% speedup** just from fixing the grid size. The input data (1.75 KB) fits entirely in cache, so the bottleneck isn't memory at all — it's just that the GPU is barely being used. A further improvement would be to fuse the two kernel passes (compute variance, then normalize) into one, which would also halve the number of times we read the input from memory.
+
+---
+
+### MatrixVectorMultiply
+**Screenshot:** `profiling/matvec.png`
+
+**Observation:**
+This is the most important kernel in the model — it runs 7 times per layer × 24 layers = 168 times per token. The memory diagram shows the L2 cache hit rate is only **13.44%**, meaning most data is streamed directly from the slowest memory (DRAM). This makes sense: each weight matrix row is read once and never reused, so nothing stays in cache. The input vector (1.75 KB) does stay hot in L1 (46% hit rate) since all blocks share it. The bottleneck is purely how fast we can read weight data from memory, which is why the theoretical latency analysis in Question 2.3 gives a tight lower bound on real performance.
+
+---
+
+### RoPE
+**Screenshot:** `profiling/rope.png`
+
+**Observation:**
+The kernel runs in just **4.06 μs** and is barely using the GPU at all — SM Active Cycles is only 55, meaning the core was active for almost no time. This is expected: we're rotating only 14×64 = 896 values total, which is a tiny amount of work. There's also a thread waste issue: each block launches 256 threads but each head only has 64 elements, so 3 out of 4 threads do nothing. Ideally the kernel would be fused directly into the Q and K projection kernels so we avoid the overhead of launching a separate kernel entirely.
+
+---
+
+### SiLUMult
+**Screenshot:** `profiling/silumult.png`
+
+**Observation:**
+Unlike the other kernels, the bottleneck here is not memory — the 4864-element input (~19 KB) fits entirely in L1 cache. Instead, the top stall reason is **IMC Miss (13.8 cycles/warp)**: the `expf()` function uses lookup constants baked into the program instructions, and on first access those constants have to be fetched from memory, stalling the thread. The second stall, **Long Scoreboard (~9 cycles)**, is just waiting for the `expf()` result to finish computing. So the real cost of SiLU is the `exp` call, not the multiply. That said, this kernel is called only once per layer and operates on tiny data, so it is among the least important kernels to optimize.
+
+# Part 2
+
+## Question 2.1 — Matrix-Vector Multiplies in a Qwen2 0.5B Layer
+
+Qwen2 0.5B has `hidden_size=896`, `head_dim=64`, `num_kv_heads=2`, `intermediate_size=4864`. Each layer has 7 matrix-vector multiplies:
+
+| # | Operation | M | K |
+|---|-----------|--:|--:|
+| 1 | Q projection  | 896 | 896 |
+| 2 | K projection  | 128 | 896 |
+| 3 | V projection  | 128 | 896 |
+| 4 | O projection  | 896 | 896 |
+| 5 | Gate (MLP)    | 4864 | 896 |
+| 6 | Up (MLP)      | 4864 | 896 |
+| 7 | Down (MLP)    | 896 | 4864 |
+
+K/V are smaller (128 vs 896) because GQA uses only 2 KV heads instead of 14.
+
+---
+
+## Question 2.2 — GQA Matrix-Matrix Multiply Dimensions (seq_len = 1234)
+
+There are 14 query heads and 2 KV heads, so 7 queries share each KV head. Per KV group (2 groups total):
+
+- **QKᵀ:** (7 × 64) × (64 × 1234) → (7 × 1234)
+- **softmax(QKᵀ) × V:** (7 × 1234) × (1234 × 64) → (7 × 64)
+
+The full output across both groups is (14 × 64).
+
+---
+
+## Question 2.3 — Theoretical Minimum Inference Latency (BF16, A100-PCIE-40GB)
+
+To generate one token the GPU must read every weight once. Qwen2-0.5B has ~494M parameters (24 layers + embedding). At 2 bytes each (BF16) that is 0.988 GB. The A100-PCIE has 1,555 GB/s of memory bandwidth, so:
+
+**0.988 GB / 1,555 GB/s ≈ 0.635 ms per token**
+
+---
+
+## Question 2.4 — Sequence Length at Which KV Cache = 10% of Model Parameters
+
+Each token stored in the KV cache costs `2 × 2 KV heads × 64 head_dim × 24 layers × 2 bytes = 12,288 bytes`. The full model is ~988 MB, so 10% is ~98.8 MB.
+
+**98,800,000 / 12,288 ≈ 8,041 tokens**
+
+Below ~8,000 tokens the KV cache is negligible; beyond that it starts adding meaningfully to memory bandwidth per token.
+
+---
+
+## Coding (Part 2)
+
+- [ ] `GroupQueryAttention` (online numerically-stable softmax, per Milakov & Gimelshein §3.1)
+- [ ] `Qwen2Layer`
+- [ ] `Qwen2Model`
+
+Notes:
+- All scratch buffers are allocated in constructors; `Qwen2Model::forward` performs no allocations or frees.
+- _Other implementation notes (kernel fusion choices, stream usage, etc.)_
+
+---
+
+## Profiling (Part 2)
+
+Profiled with:
+```bash
+ncu --set full --nvtx --nvtx-include last_token/ -c100 -o profile ./transformer
+```
+
+**Microseconds per layer:** _____ μs
+
+**Slowest part of the layer:** _____
+_Why:_ _e.g. the down-projection matvec because it has the largest K dimension (intermediate_size = 4864) and is memory-bound on the weight read._
+
+### Interesting observations
+
+**Screenshot 1:** `profiles/layer_overview.png`
+_What it shows / why it's interesting._
+
+**Screenshot 2:** `profiles/attention_detail.png`
+_What it shows / why it's interesting._
+
+_e.g. the gap between achieved and theoretical-minimum latency is mostly explained by ___; kernel launch overhead accounts for ___ μs/layer; etc._
+
+---
+
+## References
+
+- Vaswani et al., [Attention Is All You Need](https://arxiv.org/abs/1706.03762)
+- [Qwen2 Technical Report](https://arxiv.org/pdf/2407.10671)
+- [Llama 3 Technical Report](https://arxiv.org/abs/2407.21783)
+- Ainslie et al., [GQA: Training Generalized Multi-Query Transformer Models](https://arxiv.org/abs/2305.13245)
+- Ba et al., [Layer Normalization](https://arxiv.org/abs/1607.06450v1)
+- Shazeer, [GLU Variants Improve Transformer](https://arxiv.org/abs/2002.05202)
+- Su et al., [RoFormer: Rotary Position Embedding](https://arxiv.org/abs/2104.09864)
+- Milakov & Gimelshein, [Online normalizer calculation for softmax](https://arxiv.org/pdf/1805.02867)
+- Dao et al., [FlashAttention](https://arxiv.org/pdf/2205.14135)
+- NVIDIA A100 Tensor Core GPU Architecture Whitepaper
+
+---
